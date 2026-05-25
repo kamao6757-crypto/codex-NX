@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "nx": {
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "./scripts/start_mcp.ps1"
+      ],
+      "env": {
+        "NX2512_LIVE_PORT": "25121",
+        "NX2512_AUTO_LAUNCH": "true",
+        "NX2512_AUTO_LAUNCH_TIMEOUT": "120",
+        "NX2512_REQUIRE_ONLINE": "true",
+        "NX2512_DELETE_GENERATED_SCRIPTS": "true"
+      }
+    }
+  }
+}

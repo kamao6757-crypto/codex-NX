@@ -1,0 +1,13 @@
+.work/
+**/__pycache__/
+*.pyc
+*.pyo
+*.log
+
+# Generated NX journal output; keep source templates and examples instead.
+scripts/generated/
+!scripts/generated/.gitkeep
+
+# Local/runtime package output.
+dist/
+*.zip
