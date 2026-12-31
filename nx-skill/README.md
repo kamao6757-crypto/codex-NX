@@ -1,6 +1,6 @@
 # nx-skill
 
-[Download 1.1.0](https://github.com/kamao6757-crypto/designcenter-local-copilot/releases/tag/nx-skill-cnc-v1.1.0) · [中文更新与安装说明](docs/release-1.1.0.md) · [数控编程指南](docs/cam-multi-axis.md)
+[Download 1.1.1](https://github.com/kamao6757-crypto/designcenter-local-copilot/releases/tag/nx-skill-cnc-v1.1.1) · [中文更新与安装说明](docs/release-1.1.1.md) · [数控编程指南](docs/cam-multi-axis.md)
 
 A portable, agent-agnostic skill for driving **Siemens NX / Designcenter** through
 NXOpen.

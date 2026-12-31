@@ -1,7 +1,7 @@
 ---
 name: nx
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
 description: Drive Siemens NX / Designcenter through NXOpen to model parts from requirements, images or drawings, run CAE simulations, program CNC turning, 3-axis, indexed and simultaneous 4/5-axis milling, verify toolpaths and export NC for review, look up NXOpen APIs, run journals or discover local NX installations.
 ---
 

@@ -26,6 +26,29 @@ from .discovery import NxInstall
 
 DEFAULT_JOURNAL_TIMEOUT = 3600
 
+
+def _windows_license_server() -> str | None:
+    """Recover an existing Windows setting when an MCP host filters its environment."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    for hive, path in (
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ):
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                value, kind = winreg.QueryValueEx(key, "SPLM_LICENSE_SERVER")
+            if kind == winreg.REG_EXPAND_SZ:
+                value = winreg.ExpandEnvironmentStrings(value)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        except OSError:
+            continue
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Journal source templates
 # ---------------------------------------------------------------------------
@@ -120,6 +143,10 @@ class JournalRunner:
     def environment(self, *, load_runtime: bool = False) -> dict[str, str]:
         """Build the environment `run_journal` needs, overriding stale values."""
         env = os.environ.copy()
+        if not env.get("SPLM_LICENSE_SERVER", "").strip():
+            server = _windows_license_server()
+            if server:
+                env["SPLM_LICENSE_SERVER"] = server
         nxbin = self.install.nxbin
         env["UGII_BASE_DIR"] = str(self.install.root)
         env["UGII_ROOT_DIR"] = str(nxbin)
@@ -196,6 +223,8 @@ class JournalRunner:
                 command,
                 cwd=str(path.parent),
                 env=self.environment(load_runtime=False),
+                # NX's embedded Python must not share the MCP reader's input pipe.
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

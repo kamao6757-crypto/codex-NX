@@ -1,6 +1,6 @@
 {
   "name": "nx",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Siemens NX CAD, CAM and CAE skill for modelling, CNC turning, indexed and simultaneous milling, toolpath verification and NC export. It discovers any local NX installation, answers NXOpen API questions from the documentation shipped inside the install, and drives NX through batch journals or a live in-session bridge.",
   "author": { "name": "nx-skill contributors" },
   "license": "MIT",

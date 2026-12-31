@@ -1,10 +1,12 @@
 # Codex NX 插件
 
-本仓库的默认插件使用 [NX Skill 1.1.0](nx-skill/README.md)，通过 NXOpen 驱动 Siemens NX / Designcenter。完整克隆包含 Python 模块、Codex 技能、中文数控指南、示例配方和测试。批处理和 MCP 核心只需 Python 3.9 或更高版本。实际生成刀路需要本机 NX 和对应 CAM 许可。
+本仓库的默认插件使用 [NX Skill 1.1.1](nx-skill/README.md)，通过 NXOpen 驱动 Siemens NX / Designcenter。完整克隆包含 Python 模块、Codex 技能、中文数控指南、示例配方和测试。批处理和 MCP 核心只需 Python 3.9 或更高版本。实际生成刀路需要本机 NX 和对应 CAM 许可。
 
-[下载安装包与校验值](https://github.com/kamao6757-crypto/designcenter-local-copilot/releases/tag/nx-skill-cnc-v1.1.0) · [新版技能](skills/nx/SKILL.md) · [中文数控指南](nx-skill/docs/cam-multi-axis.md) · [加工配方](nx-skill/examples/cam/)
+[下载安装包与校验值](https://github.com/kamao6757-crypto/designcenter-local-copilot/releases/tag/nx-skill-cnc-v1.1.1) · [新版技能](skills/nx/SKILL.md) · [中文数控指南](nx-skill/docs/cam-multi-axis.md) · [加工配方](nx-skill/examples/cam/)
 
-## 1.1.0 更新
+## 1.1.1 更新
+
+本次修复了 MCP 与 NX 批处理共用标准输入时可能出现的卡顿。如果客户端没有传入 SPLM_LICENSE_SERVER，启动器会读取 Windows 中已有的 NX 许可设置。
 
 MCP 提供 29 个工具，其中 5 个用于数控编程。支持数控车、三轴铣削、3+1 和 3+2 分度定位、四轴联动及五轴联动。可以从工件和毛坯实体创建设置，也可以重算已有 Manufacturing 工序。五轴示例在本机安装的 SIM08 样件上复用驱动几何。
 
