@@ -1,0 +1,796 @@
+"""Private NXOpen journal. Run through the nx-skill CAM commands."""
+
+import json
+import math
+from pathlib import Path
+
+import NXOpen
+import NXOpen.CAM as CAM
+
+
+VIEWS = {
+    "program": CAM.CAMSetup.View.ProgramOrder,
+    "method": CAM.CAMSetup.View.MachineMethod,
+    "tool": CAM.CAMSetup.View.MachineTool,
+    "geometry": CAM.CAMSetup.View.Geometry,
+}
+STATUS = CAM.CAMObject.Status
+READY = ("Complete", "Repost", "Approved")
+
+
+def xyz(vector):
+    return (vector.X, vector.Y, vector.Z)
+
+
+def extend_basis(basis, delta):
+    """A rotation about one fixed line keeps all unit tool vectors in one plane."""
+    for vector in basis:
+        projection = sum(a * b for a, b in zip(vector, delta))
+        delta = [d - projection * v for d, v in zip(delta, vector)]
+    norm = math.hypot(*delta)
+    if norm > 1e-5:
+        basis.append([v / norm for v in delta])
+
+
+def cross(a, b):
+    return (a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0])
+
+
+def rotary_direction(basis):
+    """Plane normal in part coordinates. The motion cannot determine the axis polarity."""
+    normal = cross(*basis)
+    scale = math.copysign(math.hypot(*normal), max(normal, key=abs))
+    return [v / scale for v in normal]
+
+
+def cutting_motion(path, combined=None):
+    """Measure native CL vectors. An indexed change between passes is not simultaneous cutting."""
+    kind, shape = CAM.CamPathMotionType, CAM.CamPathMotionShapeType
+    readers = {shape.Linear: path.GetLinearMotion, shape.Circular: path.GetCircularMotion,
+               shape.Helical: path.GetHelixMotion}
+    samples = cycles = missing = changes = 0
+    previous = first = first_cut = None
+    varied = False
+    basis = []
+    low, high = [1.0] * 3, [-1.0] * 3
+    for index in range(1, path.NumberOfToolpathEvents + 1):
+        motion, move, form = path.IsToolpathEventAMotion(index)
+        if not motion or move not in (kind.Cut, kind.FirstCut, kind.SideCut, kind.Cycle):
+            previous = None
+            continue
+        if form not in readers:
+            missing += 1
+            previous = None
+            continue
+        data = readers[form](index)
+        try:
+            axis, point = xyz(data.ToolAxis), xyz(data.EndPoint)
+        finally:
+            data.Dispose()
+        length = math.hypot(*axis)
+        if not math.isfinite(length) or length < 1e-12 or not all(map(math.isfinite, point)):
+            missing += 1
+            previous = None
+            continue
+        axis = tuple(v / length for v in axis)
+        if combined is not None and len(combined["basis"]) < 3:
+            reference = combined.setdefault("first", axis)
+            extend_basis(combined["basis"], [a - b for a, b in zip(axis, reference)])
+        first = first or axis
+        varied |= math.dist(first, axis) > 1e-6
+        for i, v in enumerate(axis):
+            low[i], high[i] = min(low[i], v), max(high[i], v)
+        if move == kind.Cycle:
+            cycles += 1
+            previous = None
+            continue
+        samples += 1
+        first_cut = first_cut or axis
+        if varied and len(basis) < 3:
+            extend_basis(basis, [a - b for a, b in zip(axis, first_cut)])
+        if previous and math.dist(previous[0], axis) > 1e-6 and math.dist(previous[1], point) > 1e-8:
+            changes += 1
+        previous = (axis, point)
+    if changes:
+        evidence = "varying_during_cut"
+    elif missing or not first:
+        evidence = "indeterminate"
+    else:
+        evidence = "multiple_directions" if varied else "fixed"
+    single = len(basis) == 2 if changes and len(basis) >= 2 and not missing else None
+    return {"evidence": evidence, "cutVectors": samples, "cycleVectors": cycles, "unreadable": missing,
+            "changesDuringCut": changes, "firstAxis": first,
+            "singleRotaryAxisCompatible": single,
+            "inferredRotaryDirection": rotary_direction(basis) if single else None,
+            "axisComponentSpan": [b - a for a, b in zip(low, high)] if first else None}
+
+
+def read_path(operation, info, measure, combined=None):
+    path = operation.GetPath()
+    try:
+        info["events"] = path.NumberOfToolpathEvents
+        axes = path.ToolAxisType
+        info["toolAxisRepresentation"] = next(
+            (label for value, label in ((CAM.CamPathToolAxisType.Three, "3-axis"),
+                                        (CAM.CamPathToolAxisType.Five, "5-axis vectors")) if axes == value),
+            str(axes),
+        )
+        if measure:
+            info["cuttingMotion"] = cutting_motion(path, combined)
+    finally:
+        operation.SavePath(path)
+
+
+def ready(info):
+    return (info["hasToolpath"] and info["status"] in READY and math.isfinite(info["cuttingLength"])
+            and info["cuttingLength"] > 0 and info.get("events", 0) > 0)
+
+
+def check_mode(operation, info, mode, rotation=None):
+    turning = isinstance(operation, CAM.TurningOperation)
+    if (mode == "turning") != turning:
+        raise ValueError("Machining mode {} conflicts with NX operation type {}.".format(mode, info["nxType"]))
+    if turning:
+        return
+    evidence = info["cuttingMotion"]["evidence"]
+    expected = "varying_during_cut" if mode.endswith("-simultaneous") else "fixed"
+    if evidence != expected:
+        raise ValueError("{} requires {} cutting motion. Observed {}.".format(mode, expected, evidence))
+    if mode.endswith("-simultaneous"):
+        single = info["cuttingMotion"]["singleRotaryAxisCompatible"]
+        if single is None:
+            raise ValueError("Insufficient cutting vectors to check the requested simultaneous mode.")
+        if mode == "4-axis-simultaneous" and not single:
+            raise ValueError("Cutting directions are inconsistent with rotation about one fixed axis.")
+        if mode == "4-axis-simultaneous" and rotation is not None:
+            actual = info["cuttingMotion"]["inferredRotaryDirection"]
+            if math.hypot(*cross(rotation, actual)) > 1e-5:
+                raise ValueError("Inferred rotary direction {} differs from setup axis {}.".format(actual, rotation))
+        if mode == "5-axis-simultaneous" and single:
+            raise ValueError("Cutting vectors only demonstrate a single rotary direction, not full five-axis variation.")
+
+
+def operation_info(setup, operation):
+    status = operation.GetStatus()
+    status_name = next(
+        (name for name in ("Complete", "Repost", "Regen", "Approved", "Pending", "Active")
+         if status == getattr(STATUS, name, None)),
+        str(status),
+    )
+    has_path = operation.AskPathExists()
+    parents = {name: operation.GetParent(view) for name, view in VIEWS.items()}
+    return {
+        "name": operation.Name,
+        "nxType": type(operation).__name__,
+        "status": status_name,
+        "hasToolpath": has_path,
+        "pathLocked": bool(has_path and setup.IsToolPathLocked(operation)),
+        "length": operation.GetToolpathLength() if has_path else 0.0,
+        "cuttingLength": operation.GetToolpathCuttingLength() if has_path else 0.0,
+        "minutes": operation.GetToolpathTime() if has_path else 0.0,
+        "groups": {name: parent.Name if parent is not None else None for name, parent in parents.items()},
+    }
+
+
+def walk_groups(group, parent=None):
+    yield group, parent
+    for member in group.GetMembers():
+        if isinstance(member, CAM.NCGroup):
+            yield from walk_groups(member, group.Name)
+
+
+def program_order(group):
+    for member in group.GetMembers():
+        if isinstance(member, CAM.Operation):
+            yield member
+        elif isinstance(member, CAM.NCGroup):
+            yield from program_order(member)
+
+
+def selected_operations(setup, request):
+    ordered = list(program_order(setup.GetRoot(VIEWS["program"])))
+    if "operations" not in request:
+        return ordered
+    selected = [find_named(ordered, name, "program operation") for name in request["operations"]]
+    tags = {op.Tag for op in selected}
+    return [op for op in ordered if op.Tag in tags]
+
+
+def gouge_check(setup, operations, records):
+    try:
+        setup.GougeCheck(operations, True, True, False, 0.0)
+        for op, info in zip(operations, records):
+            native = op.GougeCheckResults
+            try:
+                statuses = ("NotChecked", "Checked", "Thc", "Gouges", "ThcGouges", "Warnings", "Errors")
+                status = next((s for s in statuses if getattr(CAM.GougeCheckResults.Status, s, None)
+                               == native.GougeCheckStatus), "unknown")
+                info["gougeCheck"] = {"status": status, "gouges": native.NumberGouges,
+                                      "holderCollisions": native.NumberHolderCollisions}
+            finally:
+                native.Dispose()
+    except Exception as exc:
+        return {"status": "indeterminate", "error": str(exc)}
+    checks = [row["gougeCheck"] for row in records]
+    if any(c["gouges"] or c["holderCollisions"] or c["status"] in ("Thc", "Gouges", "ThcGouges") for c in checks):
+        return {"status": "findings"}
+    return {"status": "checked_no_findings" if checks and all(c["status"] == "Checked" for c in checks)
+            else "indeterminate"}
+
+
+def verify(setup, request):
+    operations = selected_operations(setup, request)
+    records = []
+    for op in operations:
+        info = operation_info(setup, op)
+        if info["hasToolpath"]:
+            read_path(op, info, True)
+        info["cuttingPathVerified"] = ready(info)
+        if type(op).__name__ in FACTORIES:
+            try:
+                info["parameters"] = read_parameters(setup.CAMOperationCollection, op)
+            except (NXOpen.NXException, AttributeError, ValueError) as exc:
+                info["parameterReadError"] = str(exc)
+        records.append(info)
+    valid = bool(records) and all(info["cuttingPathVerified"] for info in records)
+    result = {"operations": records, "allPathsReady": valid, "machineSimulation": "not_run"}
+    if request["gougeCheck"]:
+        result["gougeCheck"] = (gouge_check(setup, operations, records) if valid else
+                                {"status": "not_run", "reason": "Selection contains no paths or unfinished paths."})
+    return result
+
+
+def post(setup, request, machine):
+    if machine not in request["allowedMachines"]:
+        raise ValueError("Postprocessor is not registered for this part's machine. Check availablePosts in cam inspect.")
+    selected = selected_operations(setup, request)
+    actual = [op.Name for op in selected]
+    if actual != request["operations"]:
+        raise ValueError("Requested order differs from NX Program Order: {}.".format(actual))
+    name = request["postprocessor"]
+    common_axis = None
+    combined = {"basis": []} if not machine and name == "MILL_4_AXIS" else None
+    for op in selected:
+        if not machine and ((name.startswith("MILL_") and isinstance(op, CAM.TurningOperation))
+                            or (name == "LATHE_2_AXIS" and not isinstance(op, CAM.TurningOperation))):
+            raise ValueError("Generic postprocessor {} does not match {}.".format(name, op.Name))
+        info = operation_info(setup, op)
+        if info["hasToolpath"]:
+            read_path(op, info, not machine and name in ("MILL_3_AXIS", "MILL_4_AXIS"), combined)
+        if not ready(info):
+            raise ValueError("Cannot post an unfinished or empty path: {}.".format(op.Name))
+        if "cuttingMotion" in info:
+            motion = info["cuttingMotion"]
+            if name == "MILL_3_AXIS":
+                common_axis = common_axis or motion["firstAxis"]
+                if motion["evidence"] != "fixed" or math.dist(common_axis, motion["firstAxis"]) > 1e-6:
+                    raise ValueError("MILL_3_AXIS requires a common fixed cutting direction across all operations.")
+            if combined is not None:
+                if motion["unreadable"] or motion["evidence"] == "indeterminate" or (
+                    motion["evidence"] == "varying_during_cut" and motion["singleRotaryAxisCompatible"] is None
+                ):
+                    raise ValueError("Insufficient cutting vectors for MILL_4_AXIS: {}.".format(op.Name))
+                if len(combined["basis"]) > 2:
+                    raise ValueError("Selected cutting directions exceed a single common rotary axis.")
+    options = CAM.CAMSetup
+    units = options.OutputUnits.Metric if request["outputUnits"] == "mm" else options.OutputUnits.Inch
+    setup.PostprocessWithSetting(selected, request["postprocessor"], request["output"], units,
+                                 options.PostprocessSettingsOutputWarning.Yes,
+                                 options.PostprocessSettingsReviewTool.Off)
+    unfinished = [op.Name for op in selected if op.GetStatus() not in (STATUS.Complete, STATUS.Approved)]
+    if unfinished:
+        raise ValueError("NX did not finish posting {} with {}. Check the MCS, machine and post.".format(
+            ", ".join(unfinished), name))
+    return {"operations": actual, "postprocessor": request["postprocessor"], "outputUnits": request["outputUnits"]}
+
+
+def find_named(items, name, label):
+    matches = [item for item in items if item.Name == name]
+    if len(matches) != 1:
+        raise ValueError("Expected one {} named {!r}, found {}.".format(label, name, len(matches)))
+    return matches[0]
+
+
+def list_templates(cam_session):
+    return {
+        name: cam_session.GetTemplateSubtypes(name, CAM.CAMSession.ObjectSubtype.Operation)
+        for name in cam_session.GetTemplateTypes()
+    }
+
+
+def prepare_operations(setup, templates, groups, requested):
+    collection = setup.CAMOperationCollection
+    existing = list(collection)
+    names = {obj.Name.casefold() for obj in existing}
+    prepared = []
+    for spec in requested:
+        if "operation" in spec:
+            operation = find_named(existing, spec["operation"], "CAM operation")
+            if operation.AskPathExists() and setup.IsToolPathLocked(operation):
+                raise ValueError("Toolpath is locked for {!r}.".format(operation.Name))
+            prepared.append((spec, operation, None))
+            continue
+
+        name = spec["name"]
+        if name.casefold() in names:
+            raise ValueError("CAM operation {!r} already exists.".format(name))
+        names.add(name.casefold())
+        if spec["templateSubtype"] not in templates.get(spec["templateType"], ()):
+            raise ValueError("Operation template is unavailable: {} / {}.".format(
+                spec["templateType"], spec["templateSubtype"]))
+        parents = [find_named((group for group, _ in groups[view]), spec[view], view + " group") for view in VIEWS]
+        if not isinstance(parents[2], CAM.Tool):
+            raise ValueError("Select a configured NX CAM tool in the tool group, not the root or NONE group.")
+        prepared.append((spec, None, parents))
+    return prepared
+
+
+def set_rotary_axis(builder, spec):
+    axis = getattr(CAM.PartAxisBuilder.PartAxisOfRotationTypes, spec["rotaryAxis"] + "m")
+    if spec["templateSubtype"] == "ROTARY_ROUGHING":
+        builder.GetCustomizableItemBuilder("Rotary Axis").AxisOfRotation = axis
+    else:
+        builder.DriveMethod = CAM.SurfaceContourBuilder.DriveMethodTypes.RotaryFloorFinish
+        floor = builder.RotaryFloorFinishBuilder
+        floor.DirectionAxisType = CAM.DmRotaryFloorFinishBuilder.DirectionType.AroundAxis
+        floor.PartAxisBuilder.AxisOfRotation = axis
+
+
+def set_value(node, value):
+    node.InheritanceStatus = False
+    if hasattr(node, "Intent"):
+        node.Intent = CAM.ParamValueIntent.PartUnits
+    node.Value = value
+
+
+def select(geometry, items):
+    geometry.InitializeData(False)
+    geometry.AppendGeometrySet(geometry.CreateGeometrySet(), items)
+
+
+def solids(part):
+    return [body for body in part.Bodies if body.IsSolidBody]
+
+
+def face_info(face):
+    types = ("Planar", "Cylindrical", "Conical", "Spherical", "SurfaceOfRevolution", "Parametric",
+             "Blending", "Offset", "Swept", "Convergent", "Rubber", "Undefined")
+    kind = face.SolidFaceType
+    label = next((key for key in types if getattr(NXOpen.Face.FaceType, key, None) == kind), str(kind))
+    return {"id": face.JournalIdentifier, "type": label}
+
+
+def select_faces(bodies, identifiers):
+    faces = [face for body in bodies for face in body.GetFaces()]
+    result = []
+    for identifier in identifiers:
+        matches = [face for face in faces if face.JournalIdentifier == identifier]
+        if len(matches) != 1:
+            raise ValueError("Expected one local face with journal identifier {!r}.".format(identifier))
+        result.append(matches[0])
+    return result
+
+
+def create_setup(part, spec):
+    bodies = solids(part)
+
+    def solid(key):
+        matches = [b for b in bodies if spec[key] in (b.Name, b.JournalIdentifier)]
+        if len(matches) != 1:
+            raise ValueError("Select one local solid for {} by unique name or journal identifier.".format(key))
+        return matches[0]
+
+    target, blank = solid("partBody"), solid("blankBody")
+    if target.Tag == blank.Tag:
+        raise ValueError("Target and blank must be different solids.")
+    rotary = "rotaryAxis" in spec
+    turning = spec.get("type") == "turning"
+    template = "turning" if turning else "mill_rotary" if rotary else "mill_contour"
+    setup = part.CreateCamSetup(template)
+    groups = setup.CAMGroupCollection
+    custom = CAM.NCGroupCollection.UseDefaultName.FalseValue
+    groups.CreateProgram(setup.GetRoot(VIEWS["program"]), template, "PROGRAM", custom, spec["program"])
+    groups.CreateMethod(setup.GetRoot(VIEWS["method"]), template, "TURNING_METHOD" if turning else "MILL_METHOD",
+                        custom, spec["method"])
+    active_tools = NXOpen.Session.GetSession().CAMSession.GetTemplateSubtypes(template, CAM.CAMSession.ObjectSubtype.Tool)
+    for item in spec["tools"]:
+        if item["type"] not in active_tools or item["type"] in ("CARRIER", "MCT_POCKET", "HEAD"):
+            raise ValueError("Unavailable cutting tool template: {} / {}".format(template, item["type"]))
+        tool = groups.CreateTool(setup.GetRoot(VIEWS["tool"]), template, item["type"], custom, item["name"])
+        if turning and "number" not in item:
+            continue
+        if turning:
+            tool_type, _ = tool.GetTypeAndSubtype()
+            factories = {CAM.Tool.Types.Turn: groups.CreateTurnToolBuilder,
+                         CAM.Tool.Types.Groove: groups.CreateGrooveToolBuilder,
+                         CAM.Tool.Types.Thread: groups.CreateThreadToolBuilder}
+            if tool_type not in factories:
+                raise ValueError("Tool number override is unavailable for {}.".format(item["type"]))
+            factory = factories[tool_type]
+        else:
+            factory = groups.CreateMillToolBuilder
+        builder = factory(tool)
+        try:
+            if "number" in item:
+                set_value(builder.TlNumberBuilder, item["number"])
+            if not turning:
+                set_value(builder.TlDiameterBuilder, float(item["diameter"]))
+                set_value(builder.TlFluteLnBuilder, float(item["fluteLength"]))
+                set_value(builder.TlHeightBuilder, float(item["length"]))
+                set_value(builder.TlNumFlutesBuilder, item["flutes"])
+                set_value(builder.TlLowCorRadBuilder, item["diameter"] / 2 if item["type"] == "BALL_MILL" else 0.0)
+            builder.Commit()
+        finally:
+            builder.Destroy()
+        if "number" in item:
+            check = factory(tool)
+            try:
+                if check.TlNumberBuilder.Value != item["number"]:
+                    raise ValueError("NX did not retain the requested tool number for {}.".format(tool.Name))
+            finally:
+                check.Destroy()
+    x, z = spec["xAxis"], spec["zAxis"]
+    y = cross(z, x)
+    mcs = groups.CreateGeometry(setup.GetRoot(VIEWS["geometry"]), template, "MCS_SPINDLE" if turning else "MCS",
+                                custom, "CNC_MCS")
+    builder = groups.CreateTurnOrientGeomBuilder(mcs) if turning else groups.CreateMillOrientGeomBuilder(mcs)
+    try:
+        if turning:
+            builder.LatheWorkPlaneType = CAM.TurnOrientGeomBuilder.LatheWorkPlaneTypes.ZmXm
+        else:
+            builder.McsLocationMode = CAM.OrientGeomBuilder.McsLocationModes.Specify
+            builder.SetToolAxisMode(CAM.OrientGeomBuilder.ToolAxisModes.PositiveZOfMcs)
+            builder.SetCsysPurposeMode(CAM.OrientGeomBuilder.CsysPurposeModes.Main)
+        builder.Mcs = part.CoordinateSystems.CreateCoordinateSystem(
+            NXOpen.Point3d(*spec["origin"]), NXOpen.Vector3d(*x), NXOpen.Vector3d(*y))
+        builder.Commit()
+    finally:
+        builder.Destroy()
+    geometry = groups.CreateGeometry(mcs, template, "ROTARY_GEOM" if rotary else "WORKPIECE", custom,
+                                     "CNC_WORKPIECE" if turning else spec["geometry"])
+    builder = groups.CreateRotaryFinishGeometryBuilder(geometry) if rotary else groups.CreateMillGeomBuilder(geometry)
+    try:
+        if rotary:
+            builder.PartAxisBuilder.AxisOfRotation = getattr(CAM.PartAxisBuilder.PartAxisOfRotationTypes,
+                                                             spec["rotaryAxis"] + "m")
+            select(builder.FloorGeometry, select_faces([target], spec["floorFaces"]))
+        select(builder.PartGeometry, [target])
+        builder.BlankGeometry.BlankDefinitionType = CAM.GeometryGroup.BlankDefinitionTypes.FromGeometry
+        select(builder.BlankGeometry, [blank])
+        builder.Commit()
+    finally:
+        builder.Destroy()
+    if turning:
+        groups.CreateGeometry(geometry, template, "TURNING_GEOMETRY", custom, spec["geometry"])
+    return setup, target
+
+
+FACTORIES = {
+    "RoughTurning": "CreateRoughTurningBuilder", "FinishTurning": "CreateFinishTurningBuilder",
+    "CavityMilling": "CreateCavityMillingBuilder", "ZLevelMilling": "CreateZlevelMillingBuilder",
+    "SurfaceContour": "CreateSurfaceContourBuilder", "PlanarMilling": "CreatePlanarMillingBuilder",
+    "VolumeBased25DMillingOperation": "CreateVolumeBased25dMillingOperationBuilder",
+    "FaceMilling": "CreateFaceMillingBuilder", "HoleDrilling": "CreateHoleDrillingBuilder",
+}
+
+
+def read_parameters(collection, operation):
+    kind = type(operation).__name__
+    builder = getattr(collection, FACTORIES[kind])(operation)
+    try:
+        result = {}
+        turning = isinstance(operation, CAM.TurningOperation)
+        feeds = builder.FeedsBuilder
+        feed = feeds.FeedCutBuilder
+        if feed.Unit == CAM.FeedRateUnit.PerMinute:
+            result["feedPerMinute"] = feed.Value
+        elif feed.Unit == CAM.FeedRateUnit.PerRevolution:
+            result["feedPerRevolution"] = feed.Value
+        active = feeds.SpindleRpmToggleBuilder.Value if turning else feeds.SpindleRpmToggle
+        if feeds.SpindleModeBuilder.Value == 0 and active:
+            result["spindleRpm"] = feeds.SpindleRpmBuilder.Value
+        # Rotary roughing is exposed as a SurfaceContour operation, but stores
+        # allowances in its own customizable items, outside CutParameters.
+        if type(builder).__name__ == "RotaryRoughingBuilder":
+            result["partStock"] = builder.GetCustomizableItemBuilder("Part Stock").Value
+            result["floorStock"] = builder.GetCustomizableItemBuilder("Floor Stock").Value
+            depth = builder.GetCustomizableItemBuilder("Cut Level Distance")
+            if depth.Intent == CAM.ParamValueIntent.PartUnits:
+                result["depthPerCut"] = depth.Value
+            return result
+        if kind == "RoughTurning" and builder.LevelDepthMode == CAM.RoughTurningBuilder.LevelDepthModeTypes.Specify:
+            result["depthPerCut"] = builder.LevelDepth
+        elif kind in ("CavityMilling", "ZLevelMilling") and builder.DepthPerCut.Value > 0:
+            result["depthPerCut"] = builder.DepthPerCut.Value
+        cut = getattr(builder, "CutParameters", None)
+        if turning:
+            result["partStock"] = cut.TurnPartStock.Constant.Value
+        elif cut is not None and hasattr(cut, "PartStock"):
+            result["partStock"] = cut.PartStock.Value
+            if hasattr(cut, "FloorStock"):
+                result["floorStock"] = cut.PartStock.Value if cut.FloorSameAsPartStock else cut.FloorStock.Value
+        return result
+    finally:
+        builder.Destroy()
+
+
+def saved_rotary_axis(part, operation, direction):
+    """Only reuse a stored geometry axis if its MCS agrees with the original path."""
+    groups = part.CAMSetup.CAMGroupCollection
+    geometry = operation.GetParent(VIEWS["geometry"])
+    parent = geometry.GetParent()
+    if not isinstance(parent, CAM.OrientGeometry):
+        return None
+    try:
+        builder = groups.CreateRotaryFinishGeometryBuilder(geometry)
+        try:
+            axis = builder.PartAxisBuilder.AxisOfRotation
+        finally:
+            builder.Destroy()
+        builder = groups.CreateMillOrientGeomBuilder(parent)
+        try:
+            matrix = builder.Mcs.Orientation.Element
+        finally:
+            builder.Destroy()
+    except NXOpen.NXException:
+        return None
+    types = CAM.PartAxisBuilder.PartAxisOfRotationTypes
+    for label in ("X", "Y", "Z"):
+        vector = [getattr(matrix, label + coord) for coord in "xyz"]
+        if axis == getattr(types, label + "m") and math.hypot(*cross(vector, direction)) <= 1e-5:
+            return axis
+    return None
+
+
+def configure(part, collection, operation, spec, target=None, original_rotation=None):
+    params = spec.get("parameters", {})
+    if not params and "cutAreaFaces" not in spec and "rotaryAxis" not in spec and original_rotation is None:
+        return
+    kind = type(operation).__name__
+    if kind not in FACTORIES:
+        raise ValueError("No parameter overrides for {}. Configure this strategy in NX.".format(kind))
+    turning = isinstance(operation, CAM.TurningOperation)
+    factory = ("CreateRotaryRoughingBuilder" if spec.get("templateSubtype") == "ROTARY_ROUGHING" else FACTORIES[kind])
+    builder = getattr(collection, factory)(operation)
+    try:
+        if original_rotation is not None and type(builder).__name__ == "RotaryRoughingBuilder":
+            saved = saved_rotary_axis(part, operation, original_rotation)
+            if saved is not None:
+                builder.GetCustomizableItemBuilder("Rotary Axis").AxisOfRotation = saved
+        elif not params and "cutAreaFaces" not in spec and "rotaryAxis" not in spec:
+            return
+        if "cutAreaFaces" in spec:
+            bodies = [target] if target is not None else solids(part)
+            select(builder.CutAreaGeometry, select_faces(bodies, spec["cutAreaFaces"]))
+        if "spindleRpm" in params:
+            feeds = builder.FeedsBuilder
+            set_value(feeds.SpindleModeBuilder, 0)  # UF_PARAM_spindle_mode_rpm
+            if turning:
+                set_value(feeds.SpindleRpmToggleBuilder, 1)
+            else:
+                feeds.SpindleRpmToggle = 1
+            set_value(feeds.SpindleRpmBuilder, params["spindleRpm"])
+        for key, unit in (("feedPerMinute", CAM.FeedRateUnit.PerMinute),
+                          ("feedPerRevolution", CAM.FeedRateUnit.PerRevolution)):
+            if key in params:
+                feed = builder.FeedsBuilder.FeedCutBuilder
+                feed.InheritanceStatus = False
+                feed.Unit = unit
+                feed.Value = params[key]
+        rotary = type(builder).__name__ == "RotaryRoughingBuilder"
+        if "depthPerCut" in params:
+            if kind == "RoughTurning":
+                builder.LevelDepthMode = CAM.RoughTurningBuilder.LevelDepthModeTypes.Specify
+                builder.LevelDepth = params["depthPerCut"]
+            elif rotary:
+                set_value(builder.GetCustomizableItemBuilder("Cut Level Distance"), params["depthPerCut"])
+            elif kind in ("CavityMilling", "ZLevelMilling"):
+                set_value(builder.DepthPerCut, params["depthPerCut"])
+            else:
+                raise ValueError("depthPerCut requires rough turning, rotary roughing, cavity or Z-level milling.")
+        if rotary:
+            if "partStock" in params:
+                set_value(builder.GetCustomizableItemBuilder("Part Stock"), params["partStock"])
+            if "floorStock" in params:
+                builder.GetCustomizableItemBuilder("Floor Stock").Value = params["floorStock"]
+        elif "partStock" in params or "floorStock" in params:
+            cut = builder.CutParameters
+            if "partStock" in params:
+                set_value(cut.TurnPartStock.Constant if turning else cut.PartStock, params["partStock"])
+            if "floorStock" in params:
+                if turning:
+                    raise ValueError("floorStock is a milling setting.")
+                cut.FloorSameAsPartStock = False
+                set_value(cut.FloorStock, params["floorStock"])
+        if "fixedToolAxis" in params:
+            control = builder.ToolAxisFix if hasattr(builder, "ToolAxisFix") else builder.ToolAxisFixed
+            control.ToolAxisType = CAM.ToolAxisFixed.Types.Fixed
+            control.Vector = part.Directions.CreateDirection(
+                NXOpen.Point3d(0.0, 0.0, 0.0), NXOpen.Vector3d(*params["fixedToolAxis"]),
+                NXOpen.SmartObject.UpdateOption.WithinModeling)
+        # A second builder commit can reset the roughing axis to +ZM in NX.
+        if "rotaryAxis" in spec:
+            set_rotary_axis(builder, spec)
+        builder.Commit()
+    except AttributeError as exc:
+        raise ValueError("Unsupported {} parameter or geometry: {}".format(kind, exc)) from exc
+    finally:
+        builder.Destroy()
+
+
+def generate(part, setup, templates, groups, requested, target=None, rotation=None):
+    collection = setup.CAMOperationCollection
+    result = []
+    generated = []
+    for spec, operation, parents in prepare_operations(setup, templates, groups, requested):
+        name = spec.get("operation") or spec["name"]
+        original_rotation = None
+        try:
+            if operation is None:
+                operation = collection.Create(
+                    *parents, spec["templateType"], spec["templateSubtype"],
+                    CAM.OperationCollection.UseDefaultName.FalseValue, name,
+                )
+            elif operation.AskPathExists():
+                # On reopen the roughing builder can expose +ZM even when the
+                # rotary geometry and saved path both specify a different axis.
+                if (type(operation).__name__ == "SurfaceContour"
+                        and spec.get("mode") in (None, "4-axis-simultaneous")
+                        and "fixedToolAxis" not in spec.get("parameters", {})):
+                    previous = {}
+                    read_path(operation, previous, True)
+                    original_rotation = previous["cuttingMotion"]["inferredRotaryDirection"]
+                setup.DeleteToolPath([operation])
+            configure(part, collection, operation, spec, target, original_rotation)
+            setup.GenerateToolPath([operation])
+            info = operation_info(setup, operation)
+            if info["hasToolpath"]:
+                read_path(operation, info, original_rotation is not None or "mode" in spec
+                          or "fixedToolAxis" in spec.get("parameters", {}))
+            if not ready(info):
+                raise ValueError("NX returned an empty or unfinished cutting path ({}). Check geometry, tool and parameters."
+                                 .format(info["status"]))
+            if original_rotation is not None:
+                check_mode(operation, info, "4-axis-simultaneous", original_rotation)
+            elif "mode" in spec:
+                check_mode(operation, info, spec["mode"], rotation)
+            if "mode" in spec:
+                info["requestedMode"] = spec["mode"]
+            if "parameters" in spec:
+                info["requestedParameters"] = spec["parameters"]
+                if "fixedToolAxis" in spec["parameters"]:
+                    motion = info["cuttingMotion"]
+                    if motion["evidence"] != "fixed" or math.dist(motion["firstAxis"],
+                                                                  spec["parameters"]["fixedToolAxis"]) > 1e-5:
+                        raise ValueError("Generated cutting direction does not match fixedToolAxis.")
+                if spec["parameters"].keys() - {"fixedToolAxis"}:
+                    info["parameters"] = read_parameters(collection, operation)
+                    for key, expected in spec["parameters"].items():
+                        if key != "fixedToolAxis" and (key not in info["parameters"] or not math.isclose(
+                            info["parameters"][key], expected, rel_tol=1e-6, abs_tol=1e-8
+                        )):
+                            raise ValueError("NX did not retain {}. Requested {}, read back {}.".format(
+                                key, expected, info["parameters"].get(key)))
+        except (NXOpen.NXException, ValueError) as exc:
+            raise ValueError("Toolpath generation for {!r} failed: {}".format(name, exc)) from exc
+
+        info.update({"templateType": spec.get("templateType"), "templateSubtype": spec.get("templateSubtype")})
+        result.append(info)
+        generated.append(operation)
+    # Changing an upstream IPW can invalidate a previously regenerated child.
+    for operation, info in zip(generated, result):
+        info.update(operation_info(setup, operation))
+        if not ready(info):
+            raise ValueError("Operation {!r} was invalidated during generation. Check IPW dependencies.".format(
+                operation.Name))
+    tags = {op.Tag for op in generated}
+    order = [op.Name for op in program_order(setup.GetRoot(VIEWS["program"])) if op.Tag in tags]
+    if order != [op.Name for op in generated]:
+        raise ValueError("Requested sequence differs from NX Program Order: {}.".format(order))
+    return result
+
+
+def run(request):
+    session = NXOpen.Session.GetSession()
+    part, load = session.Parts.OpenBaseDisplay(request["part"])
+    try:
+        load_messages = [
+            {"part": load.GetPartName(index), "message": load.GetStatusDescription(index)}
+            for index in range(load.NumberUnloadedParts)
+        ]
+    finally:
+        load.Dispose()
+
+    if not session.IsCamSessionInitialized():
+        session.CreateCamSession()
+    try:
+        setup = part.CAMSetup
+    except NXOpen.NXException as exc:
+        if exc.ErrorCode != 1345023:  # DC 2606 reports a plain design part by exception.
+            raise
+        setup = None
+    root_component = part.ComponentAssembly.RootComponent
+    has_components = bool(root_component and root_component.GetChildren())
+    part_units = part.PartUnits
+    units = next(
+        (label for name, label in (("Millimeters", "mm"), ("Inches", "in"), ("Meters", "m"), ("Micrometers", "µm"))
+         if part_units == getattr(NXOpen.BasePart.Units, name, None)),
+        str(part_units),
+    )
+    if "units" in request and units != request["units"]:
+        raise ValueError("Recipe units {} do not match part units {}.".format(request["units"], units))
+    action = request.get("action", "program" if "output" in request else "inspect")
+    if action != "inspect" and load_messages:
+        return {"error": "NX could not load all referenced parts. Resolve missing parts before CAM work.",
+                "details": {"loadMessages": load_messages}}
+    target = None
+    if "setup" in request:
+        if setup is not None:
+            raise ValueError("The part already has a CAM setup. Omit setup to use its existing groups.")
+        setup, target = create_setup(part, request["setup"])
+    machine = (setup.GetMachineLibref() or "") if setup else None
+    result = {"part": request["part"], "units": units, "loadMessages": load_messages,
+              "hasComponents": has_components, "machineLibref": machine}
+    if action != "inspect" and setup is None:
+        raise ValueError("The part has no CAM setup. Supply setup or use a prepared Manufacturing part.")
+    if action == "verify":
+        result.update(verify(setup, request))
+        return result
+    if action == "post":
+        result.update(post(setup, request, machine))
+        return result
+    templates = list_templates(session.CAMSession) if setup is not None else {}
+    groups = {name: list(walk_groups(setup.GetRoot(view))) for name, view in VIEWS.items()} if setup else {}
+    if action == "inspect":
+        bodies = []
+        for body in solids(part):
+            info = {"name": body.Name, "id": body.JournalIdentifier}
+            if request.get("faces"):
+                info["faces"] = [face_info(face) for face in body.GetFaces()]
+            bodies.append(info)
+        result.update({
+            "hasCamSetup": setup is not None,
+            "solidBodies": bodies,
+            "templates": templates,
+            "toolTemplates": {name: session.CAMSession.GetTemplateSubtypes(name, CAM.CAMSession.ObjectSubtype.Tool)
+                              for name in templates if name in ("turning", "mill_contour", "mill_rotary", "hole_making")},
+            "groups": {view: [{"name": group.Name, "parent": parent, "nxType": type(group).__name__}
+                              for group, parent in members] for view, members in groups.items()},
+            "operations": [operation_info(setup, op) for op in setup.CAMOperationCollection] if setup else [],
+            "programOrder": [op.Name for op in program_order(setup.GetRoot(VIEWS["program"]))] if setup else [],
+        })
+        return result
+
+    if has_components and not request["outputNextToSource"]:
+        raise ValueError("Save the CAM output next to the source assembly to retain its component references.")
+
+    rotation = None
+    if "rotaryAxis" in request.get("setup", {}):
+        spec = request["setup"]
+        x, z = spec["xAxis"], spec["zAxis"]
+        rotation = {"X": x, "Y": cross(z, x), "Z": z}[spec["rotaryAxis"]]
+    result["operations"] = generate(part, setup, templates, groups, request["operations"], target, rotation)
+    result["programOrder"] = [op.Name for op in program_order(setup.GetRoot(VIEWS["program"]))]
+    status = part.SaveAs(request["output"])
+    try:
+        if status.NumberUnsavedParts or status.NumberUnsavedObjects:
+            raise ValueError("NX reported unsaved parts or objects during CAM output.")
+    finally:
+        status.Dispose()
+    return result
+
+
+def main():
+    folder = Path(__file__).parent
+    request = json.loads((folder / "request.json").read_text(encoding="utf-8"))
+    try:
+        result = run(request)
+    except Exception as exc:
+        result = {"error": str(exc), "details": {"exceptionType": type(exc).__name__}}
+        if isinstance(exc, NXOpen.NXException):
+            result["details"]["nxErrorCode"] = exc.ErrorCode
+    (folder / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

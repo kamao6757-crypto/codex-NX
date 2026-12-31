@@ -1,15 +1,13 @@
 {
   "name": "nx",
-  "version": "0.1.4",
-  "description": "Local Codex plugin for Siemens NX/DC 2512 automation with adaptive install discovery, NXOpen journals, history-preserving modeling steps, modeling/simulation intent routing, and a .NET live bridge.",
+  "version": "1.1.0",
+  "description": "Siemens NX CAD, CAM and CAE skill for modelling, CNC turning, indexed and simultaneous milling, toolpath verification and NC export. It discovers any local NX installation, answers NXOpen API questions from the documentation shipped inside the install, and drives NX through batch journals or a live in-session bridge.",
   "author": {
-    "name": "Local NX Automation",
-    "email": "local@example.invalid",
-    "url": "https://localhost"
+    "name": "nx-skill contributors"
   },
-  "homepage": "https://localhost/nx",
-  "repository": "https://localhost/nx",
   "license": "MIT",
+  "homepage": "https://github.com/kamao6757-crypto/codex-NX",
+  "repository": "https://github.com/kamao6757-crypto/codex-NX",
   "keywords": [
     "siemens-nx",
     "nxopen",
@@ -18,36 +16,46 @@
     "modeling",
     "simulation",
     "cae",
-    "\u5efa\u6a21",
-    "\u4eff\u771f"
+    "cam",
+    "cnc",
+    "turning",
+    "milling",
+    "multi-axis",
+    "image-modeling",
+    "three-view",
+    "orthographic",
+    "建模",
+    "识图",
+    "三视图",
+    "仿真",
+    "数控车",
+    "三轴加工",
+    "四轴联动",
+    "五轴联动",
+    "数控编程"
   ],
   "skills": "./skills/",
-  "hooks": "./hooks.json",
   "mcpServers": "./.mcp.json",
-  "apps": "./.app.json",
   "interface": {
     "displayName": "NX",
-    "shortDescription": "Automate local Siemens NX/DC 2512 with adaptive discovery, NXOpen modeling, and simulation routes.",
-    "longDescription": "Connects Codex to a local Siemens NX/DC 2512 installation through adaptive discovery, NXOpen Python journals, and a .NET Remoting live bridge. The resolver checks explicit inputs, environment variables, Windows install metadata, common Siemens folders, and global NXBIN search instead of assuming one machine path. Modeling requests use history-preserving, named, parameterized NXOpen features so the Part Navigator shows human-readable build steps. Requests mentioning \u5efa\u6a21/modeling/model/features route to Modeling with NXOpen.Features; requests mentioning \u4eff\u771f/simulation/CAE/FEA route to simulation workflows with NXOpen.CAE. Generated stage scripts can be run incrementally and deleted after successful execution.",
-    "developerName": "Local NX Automation",
+    "shortDescription": "Build NX models, program CNC toolpaths and verify machining operations.",
+    "longDescription": "Works with any locally installed NX or Designcenter release. Discovers the installed NXOpen documentation. Includes five CAM tools for inspecting setups, programming turning and milling paths, verifying saved operations and exporting NC for review.",
+    "developerName": "nx-skill contributors",
     "category": "Productivity",
     "capabilities": [
       "Interactive",
       "Read",
       "Write"
     ],
-    "websiteURL": "https://localhost/nx",
-    "privacyPolicyURL": "https://localhost/nx/privacy",
-    "termsOfServiceURL": "https://localhost/nx/terms",
     "defaultPrompt": [
-      "Check whether NX 2512 is running.",
-      "\u5efa\u6a21: create an NX part model from my description.",
-      "\u4eff\u771f: prepare a CAE finite-element analysis workflow for the current model.",
-      "Prepare NX, route this request, run staged generation, and delete temporary scripts."
+      "Check what NX installation is available on this machine.",
+      "建模: create an NX part model from my description.",
+      "识图建模: build an NX model from a three-view drawing and validate the views.",
+      "仿真: prepare a CAE analysis workflow for the current model.",
+      "检查 NX 加工设置，按工件需要编制车削、三轴、定位或多轴联动刀路并复核。"
     ],
     "brandColor": "#0E7490",
     "composerIcon": "./assets/icon.png",
-    "logo": "./assets/logo.png",
-    "screenshots": []
+    "logo": "./assets/logo.png"
   }
 }

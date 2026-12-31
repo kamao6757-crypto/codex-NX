@@ -1,0 +1,7 @@
+{
+  "part": "shaft_cam.prt",
+  "output": "shaft_review.nc",
+  "operations": ["OD_ROUGH", "OD_FINISH"],
+  "postprocessor": "LATHE_2_AXIS",
+  "units": "mm"
+}

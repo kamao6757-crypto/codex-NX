@@ -1,0 +1,32 @@
+{
+  "name": "nx",
+  "version": "1.1.0",
+  "description": "Siemens NX CAD, CAM and CAE skill for modelling, CNC turning, indexed and simultaneous milling, toolpath verification and NC export. It discovers any local NX installation, answers NXOpen API questions from the documentation shipped inside the install, and drives NX through batch journals or a live in-session bridge.",
+  "author": { "name": "nx-skill contributors" },
+  "license": "MIT",
+  "homepage": "https://github.com/kamao6757-crypto/designcenter-local-copilot/tree/main/nx-skill",
+  "repository": "https://github.com/kamao6757-crypto/designcenter-local-copilot",
+  "keywords": [
+    "siemens-nx", "nxopen", "cad", "automation", "modeling", "simulation",
+    "cae", "cam", "cnc", "turning", "milling", "multi-axis", "image-modeling", "three-view", "orthographic",
+    "建模", "识图", "三视图", "仿真", "数控车", "三轴加工", "四轴联动", "五轴联动", "数控编程"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "NX",
+    "shortDescription": "Build NX models, program CNC toolpaths and verify machining operations.",
+    "longDescription": "Works with any locally installed NX or Designcenter release. Discovers the installed NXOpen documentation. Includes five CAM tools for inspecting setups, programming turning and milling paths, verifying saved operations and exporting NC for review.",
+    "developerName": "nx-skill contributors",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": [
+      "Check what NX installation is available on this machine.",
+      "建模: create an NX part model from my description.",
+      "识图建模: build an NX model from a three-view drawing and validate the views.",
+      "仿真: prepare a CAE analysis workflow for the current model.",
+      "检查 NX 加工设置，按工件需要编制车削、三轴、定位或多轴联动刀路并复核。"
+    ],
+    "brandColor": "#0E7490"
+  }
+}

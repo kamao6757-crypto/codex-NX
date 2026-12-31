@@ -1,0 +1,7 @@
+{
+  "part": "sim08_cam.prt",
+  "output": "sim08_review.nc",
+  "operations": ["FACING_SIDE1", "VARIABLE_AXIS_GUIDING_CURVES"],
+  "postprocessor": "5-Ax_Mill_Vertical_AC-Table_PC",
+  "units": "mm"
+}

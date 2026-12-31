@@ -1,0 +1,26 @@
+{
+  "part": "shaft.prt",
+  "output": "shaft_cam.prt",
+  "units": "mm",
+  "setup": {
+    "type": "turning",
+    "partBody": "PART", "blankBody": "BLANK",
+    "origin": [0, 0, 0], "xAxis": [1, 0, 0], "zAxis": [0, 0, 1],
+    "program": "SHAFT_OD", "method": "SHAFT_METHOD", "geometry": "SHAFT_GEOM",
+    "tools": [{"number": 1, "name": "T01_OD", "type": "OD_80_L"}]
+  },
+  "operations": [
+    {
+      "name": "OD_ROUGH", "mode": "turning",
+      "templateType": "turning", "templateSubtype": "ROUGH_TURN",
+      "program": "SHAFT_OD", "method": "SHAFT_METHOD", "tool": "T01_OD", "geometry": "SHAFT_GEOM",
+      "parameters": {"spindleRpm": 544, "feedPerRevolution": 0.16, "depthPerCut": 1.73, "partStock": 0.45}
+    },
+    {
+      "name": "OD_FINISH", "mode": "turning",
+      "templateType": "turning", "templateSubtype": "FINISH_TURN",
+      "program": "SHAFT_OD", "method": "SHAFT_METHOD", "tool": "T01_OD", "geometry": "SHAFT_GEOM",
+      "parameters": {"spindleRpm": 544, "feedPerRevolution": 0.16, "partStock": 0}
+    }
+  ]
+}

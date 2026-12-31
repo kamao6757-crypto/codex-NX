@@ -1,0 +1,7 @@
+{
+  "part": "rotary_cam.prt",
+  "output": "rotary_review.nc",
+  "operations": ["ROUGH_4X", "FINISH_4X"],
+  "postprocessor": "MILL_4_AXIS",
+  "units": "mm"
+}

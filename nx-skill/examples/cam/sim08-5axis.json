@@ -1,0 +1,8 @@
+{
+  "part": "smpl_sim08_5ax_sinumerik_mm.prt",
+  "output": "sim08_cam.prt",
+  "operations": [
+    {"operation": "FACING_SIDE1", "mode": "3+2"},
+    {"operation": "VARIABLE_AXIS_GUIDING_CURVES", "mode": "5-axis-simultaneous"}
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "part": "shaft_x.prt",
+  "output": "rotary_cam.prt",
+  "units": "mm",
+  "setup": {
+    "type": "milling",
+    "partBody": "PART", "blankBody": "BLANK",
+    "origin": [0, 0, 0], "xAxis": [1, 0, 0], "zAxis": [0, 0, 1],
+    "program": "ROTARY_PROGRAM", "method": "ROTARY_METHOD", "geometry": "ROTARY_WORKPIECE",
+    "rotaryAxis": "X", "floorFaces": ["FACE 3 {(-30,0,15) CYLINDER(0)}"],
+    "tools": [{"number": 1, "name": "BALL_D6", "type": "BALL_MILL", "diameter": 6, "length": 40, "fluteLength": 18, "flutes": 2}]
+  },
+  "operations": [
+    {
+      "name": "ROUGH_4X", "mode": "4-axis-simultaneous",
+      "templateType": "mill_rotary", "templateSubtype": "ROTARY_ROUGHING", "rotaryAxis": "X",
+      "parameters": {"partStock": 0.3, "floorStock": 0.3, "depthPerCut": 1.5, "spindleRpm": 1200, "feedPerMinute": 250},
+      "program": "ROTARY_PROGRAM", "method": "ROTARY_METHOD", "tool": "BALL_D6", "geometry": "ROTARY_WORKPIECE"
+    },
+    {
+      "name": "FINISH_4X", "mode": "4-axis-simultaneous",
+      "templateType": "mill_rotary", "templateSubtype": "ROTARY_FLOOR", "rotaryAxis": "X",
+      "parameters": {"partStock": 0, "spindleRpm": 1200, "feedPerMinute": 250},
+      "program": "ROTARY_PROGRAM", "method": "ROTARY_METHOD", "tool": "BALL_D6", "geometry": "ROTARY_WORKPIECE"
+    }
+  ]
+}

@@ -1,157 +1,52 @@
-# NX
+# Codex NX 插件
 
-Local Codex plugin for operating Siemens NX 2512 through NXOpen journals and a live .NET Remoting bridge.
+本仓库的默认插件使用 [NX Skill 1.1.0](nx-skill/README.md)，通过 NXOpen 驱动 Siemens NX / Designcenter。完整克隆包含 Python 模块、Codex 技能、中文数控指南、示例配方和测试。批处理和 MCP 核心只需 Python 3.9 或更高版本。实际生成刀路需要本机 NX 和对应 CAM 许可。
 
-The plugin provides:
+[下载安装包与校验值](https://github.com/kamao6757-crypto/designcenter-local-copilot/releases/tag/nx-skill-cnc-v1.1.0) · [新版技能](skills/nx/SKILL.md) · [中文数控指南](nx-skill/docs/cam-multi-axis.md) · [加工配方](nx-skill/examples/cam/)
 
-- `.codex-plugin/plugin.json` manifest metadata for the `NX` Codex plugin.
-- `.mcp.json` MCP server entry for Codex tool calls.
-- `scripts/nx_bridge.ps1` command line bridge to NX `run_journal.exe` for external file/background work.
-- `scripts/nx_live_cli.ps1` live command line bridge for the already open NX window.
-- `scripts/nx_mcp_server.py` prompt intent routing through `nx_route_intent`, including 建模/modeling -> `NXOpen.Features` and 仿真/simulation/CAE -> `NXOpen.CAE`.
-- `scripts/build_dotnet_bridge.ps1` compiles the NX live .NET server/client.
-- `nx_runtime/` Siemens NX custom directory loaded by a generated `UGII_CUSTOM_DIRECTORY_FILE`; the live server DLL is built into `nx_runtime/startup` so new NX sessions can auto-start it.
-- `scripts/nx_mcp_server.py` minimal MCP stdio server with intent routing, fast native status/module scanning, and direct live-client calls.
-- `scripts/nx_env.ps1` shared environment bootstrap for NX and Codex entrypoints.
-- `skills/nx/SKILL.md` usage guidance for chat-driven NX work.
+## 1.1.0 更新
 
-## Requirements
+MCP 提供 29 个工具，其中 5 个用于数控编程。支持数控车、三轴铣削、3+1 和 3+2 分度定位、四轴联动及五轴联动。可以从工件和毛坯实体创建设置，也可以重算已有 Manufacturing 工序。五轴示例在本机安装的 SIM08 样件上复用驱动几何。
 
-- Siemens NX/DC 2512 installed locally with a valid `NXBIN` folder. The plugin auto-discovers NX from explicit `-NxRoot`, `DC2512_BIN`, `DC2512_ROOT`, `NX2512_ROOT`, `UGII_BASE_DIR`, `UGII_ROOT_DIR`, Windows uninstall registry entries, common Siemens install folders on fixed drives, and finally a global `NXBIN` search.
-- NX license available.
-- For direct operations against the active NX UI, keep NX idle and out of modal dialogs. Live commands auto-launch NX when no `ugraf`/`nx` process exists, then wait for the live bridge configured through the generated `UGII_CUSTOM_DIRECTORY_FILE`; use `NX2512 Control > Start Codex Live Bridge` as a manual recovery path when NX is already running without the bridge.
-- A Python runtime for MCP. The bridge itself is PowerShell-only; MCP uses Python for JSON-RPC stdio.
-- .NET Framework 4.x C# compiler, normally available at `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`.
+| 工具 | 用途 |
+| --- | --- |
+| `nx_cam_inventory` | 查看本机模板、机床库和后处理登记项 |
+| `nx_cam_inspect` | 读取工件、刀具、几何组和程序顺序 |
+| `nx_cam_program` | 按配方生成刀路并另存新零件 |
+| `nx_cam_verify` | 重开保存件，读取切削段、刀轴变化和工艺参数，可选过切及刀柄检查 |
+| `nx_cam_post` | 按程序顺序使用选定的后处理器导出待审 NC |
 
-## Quick Checks
+联动检查依据切削中的实际刀轴变化。机床运动可达性、夹具干涉和整机 NC 仿真需要按实际设备另行核验。工具不会下发程序到机床。
 
-Install the NX loader for the current Windows user:
+## 从仓库根目录运行
+
+用 PowerShell 先完成离线验证。脚本按照根目录的 [.mcp.json](.mcp.json) 启动服务，核对版本、工具清单和五轴联动路由。此步骤不会打开 NX。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_nx_loader.ps1
+python scripts\verify_nx_skill.py
 ```
 
-Build the live bridge:
+从命令行检查安装或准备配方时，使用随仓库提供的源代码。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_dotnet_bridge.ps1
+$env:PYTHONPATH = (Resolve-Path .\nx-skill\src).Path
+python -m nx_skill plan "四轴联动加工"
+python -m nx_skill cam inventory
 ```
 
-Restart or launch NX with the plugin environment:
+在支持本地 Codex 插件的宿主中选择仓库根目录。根插件清单将技能定位到 `skills/nx/SKILL.md`。MCP 注册名为 `nx`，以 `nx-skill` 子目录为工作目录运行 `python -m nx_skill.mcp`。若客户端需要手动配置，请把 `cwd` 改为该子目录的绝对路径，并保留 `PYTHONPATH=src`。只注册一份 `nx` 服务。实际加工文件放在 `NX_SKILL_WORKSPACE` 指定的工作区。
+
+已有 NX 实时桥的用户可先查看 [新版安装和实时桥构建步骤](nx-skill/README.md#install)。使用实时桥前按本机 NX 版本编译。批处理数控接口可独立运行。
+
+## NX 2512 兼容入口
+
+原来的 [NX 2512 指南](legacy/nx2512/README.md)、[技能说明](legacy/nx2512/skill-2512.md) 和 [MCP 配置](legacy/nx2512/mcp.json) 已归档，原版 `scripts/start_mcp.ps1` 与 `nx_runtime` 目录仍可使用。兼容配置中的相对路径以仓库根目录为准。需要旧版时在独立客户端配置中选用该入口。旧版实时桥与新版桥分别管理。
+
+## 维护和复核
+
+`nx-skill/` 来自[主项目](https://github.com/kamao6757-crypto/designcenter-local-copilot/tree/main/nx-skill)发布的完整 ZIP。根技能和插件入口由 [同步脚本](scripts/sync_nx_skill.py) 生成。执行 `python scripts\sync_nx_skill.py` 可检查同步状态。更新时先移出已有 `nx-skill/`，使用发布 ZIP 和配套 `SHA256.txt` 中的 ZIP 摘要导入，再运行离线验证。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\launch_nx_with_plugin.ps1
+python scripts\sync_nx_skill.py $zipPath --sha256 $zipSha256
+python scripts\verify_nx_skill.py
 ```
-
-The live .NET bridge should auto-start from `nx_runtime/startup`. If NX is already open, use:
-
-```text
-NX2512 Control > Start Codex Live Bridge
-```
-
-Then test the live bridge:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_live_cli.ps1 -Command ping
-```
-
-List available NXOpen modules:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_live_cli.ps1 -Command module-list
-```
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_bridge.ps1 -Action status
-```
-
-The same status command can be pointed directly at any local `NXBIN` folder:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_bridge.ps1 -Action status -NxRoot "<path-to-NXBIN>"
-```
-
-Run an NXOpen Python journal in an external `run_journal` session:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_bridge.ps1 -Action run-journal -JournalPath .\scripts\examples\create_demo_block.py
-```
-
-Create a new part:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_bridge.ps1 -Action create-part -PartPath "$env:USERPROFILE\Documents\Codex\NX2512\demo.prt"
-```
-
-Open an existing part:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_bridge.ps1 -Action open-part -PartPath "$env:USERPROFILE\Documents\Codex\NX2512\demo.prt"
-```
-
-## Live Commands
-
-Create a modeling part in the visible NX session:
-
-```powershell
-$params = @{ part_path = "$env:USERPROFILE\Documents\Codex\NX2512\nx_codex_smoke_manual.prt"; save = $true } | ConvertTo-Json -Compress
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_live_cli.ps1 -Command create-modeling-part -ParamsJson $params
-```
-
-Create a block in the current Work Part:
-
-```powershell
-$params = @{ length = 80; width = 50; height = 25; save = $true } | ConvertTo-Json -Compress
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_live_cli.ps1 -Command create-block -ParamsJson $params
-```
-
-Run a reviewed Python script in the visible NX session:
-
-```powershell
-$params = @{ path = ".\scripts\examples\create_demo_block.py" } | ConvertTo-Json -Compress
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\nx_live_cli.ps1 -Command run-python -ParamsJson $params
-```
-
-## Chat-Driven Workflow
-
-1. Ask Codex for the target operation in plain language.
-2. Codex translates the request into a focused NXOpen Python journal.
-3. For file/background work, the bridge runs the journal with NX `run_journal.exe`.
-4. For work in the already open NX window, use the live .NET bridge and `scripts/nx_live_cli.ps1`.
-5. Codex reports the result and any NX journal output.
-
-## Human-Like Modeling History
-
-For editable models that look like they were built by a human, use the history-preserving modeling mode. Codex should create an ordered modeling plan first, then run staged NXOpen journals that commit named features. The left NX Part Navigator will show steps such as:
-
-```text
-01_Base_Profile_Sketch
-02_Base_Extrude
-03_Main_Bore
-04_Mounting_Holes
-05_Hole_Pattern
-06_Chamfers
-07_Edge_Fillets
-```
-
-The MCP helper `nx_modeling_plan_template` returns the required plan schema and naming rules. The journal pattern lives at:
-
-```text
-scripts\templates\history_feature_model.py
-```
-
-Use `session.SetUndoMark(...)`, NX expressions, sketches, datum objects, and `NXOpen.Features` builders. Name every committed feature with `SetName(...)`. Avoid creating only a final dumb body when the user expects editable feature history.
-
-## Important NX Session Boundary
-
-`run_journal.exe` does not reliably attach to the already open Designcenter/NX window. A command-line journal may create `.prt` files without changing the Work Part or Display Part in the visible NX window.
-
-Use the live bridge for visible-window work. To verify the visible NX window without Codex, use the NX menu:
-
-```text
-NX2512 Control > Create Codex Smoke Part
-```
-
-It switches the current NX window to Modeling, creates a part under `Documents\Codex\NX2512`, adds a small block, sets it as Work/Display Part, fits the view, and writes a message to the Listing Window.
-
-Review generated journals before running destructive actions such as save-overwrite, delete, mass feature edits, CAM post processing, or export into production folders.

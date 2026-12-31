@@ -1,0 +1,26 @@
+{
+  "part": "mill.prt",
+  "output": "mill_indexed.prt",
+  "units": "mm",
+  "setup": {
+    "type": "milling",
+    "partBody": "PART", "blankBody": "BLANK",
+    "origin": [0, 0, 0], "xAxis": [1, 0, 0], "zAxis": [0, 0, 1],
+    "program": "PROGRAM01", "method": "ROUGH01", "geometry": "PIECE01",
+    "tools": [{"number": 1, "name": "END_6", "type": "MILL", "diameter": 6, "length": 40, "fluteLength": 18, "flutes": 4}]
+  },
+  "operations": [
+    {
+      "name": "SIDE_INDEX", "mode": "3+1",
+      "templateType": "mill_contour", "templateSubtype": "CAVITY_MILL",
+      "program": "PROGRAM01", "method": "ROUGH01", "tool": "END_6", "geometry": "PIECE01",
+      "parameters": {"fixedToolAxis": [0, 1, 0], "depthPerCut": 1, "partStock": 0.2, "floorStock": 0.15}
+    },
+    {
+      "name": "TILT_INDEX", "mode": "3+2",
+      "templateType": "mill_contour", "templateSubtype": "CAVITY_MILL",
+      "program": "PROGRAM01", "method": "ROUGH01", "tool": "END_6", "geometry": "PIECE01",
+      "parameters": {"fixedToolAxis": [1, 1, 1], "depthPerCut": 1, "partStock": 0.2, "floorStock": 0.15}
+    }
+  ]
+}

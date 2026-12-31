@@ -1,0 +1,9 @@
+{
+  "part": "rotary_cam.prt",
+  "output": "rotary_feed_cam.prt",
+  "units": "mm",
+  "operations": [
+    {"operation": "ROUGH_4X", "mode": "4-axis-simultaneous", "parameters": {"feedPerMinute": 240}},
+    {"operation": "FINISH_4X", "mode": "4-axis-simultaneous", "parameters": {"feedPerMinute": 260}}
+  ]
+}

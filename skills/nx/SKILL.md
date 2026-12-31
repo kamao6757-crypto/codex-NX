@@ -1,162 +1,290 @@
 ---
 name: nx
-description: Use Siemens NX 2512 locally through NXOpen journals, the nx_bridge PowerShell CLI, or the NX MCP tools. Route 建模/modeling requests to NXOpen.Features and 仿真/simulation/CAE requests to NXOpen.CAE.
+metadata:
+  version: "1.1.0"
+description: Drive Siemens NX / Designcenter through NXOpen to model parts from requirements, images or drawings, run CAE simulations, program CNC turning, 3-axis, indexed and simultaneous 4/5-axis milling, verify toolpaths and export NC for review, look up NXOpen APIs, run journals or discover local NX installations.
 ---
 
-# NX
+# Siemens NX
 
-Use this skill when the user wants Codex to operate Siemens NX 2512, create or edit NX part files, inspect the local NX session, or translate local chat instructions into NXOpen automation.
+NX is a CAD/CAM/CAE system whose automation surface is **NXOpen**, exposed as a
+Python API (also .NET and C++). This skill drives it in three modes. Choosing the
+wrong one is the most common way to waste a user's time.
 
-## Preflight Rules
+| Mode | Tools | Touches the user's screen? | Use for |
+|---|---|---|---|
+| **Batch** | `nx_run_journal`, `nx_create_part`, `nx_open_part`, `nx_cam_*` | No — a private, headless NX process | File work, CAM toolpaths, exports, generating parts on disk, CI |
+| **Live** | `nx_live_*` | Yes — driven **by the agent** | Fast, reversible, low-risk edits in the session the user has open |
+| **Review** | `nx_review_*` | Yes — driven **by the person**, one step at a time | Anything they must watch, approve or undo; **all CAE solves** |
 
-- Assume the local project root is `%USERPROFILE%\Documents\Codex\NX2512` unless `NX2512_PROJECT_ROOT` or `DC2512_PROJECT_ROOT` is set. Resolve the plugin root from the installed plugin directory or `NX2512_PLUGIN_ROOT`.
-- Use the bundled environment setup in `scripts\nx_env.ps1`; do not hand-roll NX path setup unless debugging that script.
-- Do not assume a specific local NX install path. Resolve NX/DC through `-NxRoot`, `DC2512_BIN`, `DC2512_ROOT`, `NX2512_ROOT`, `UGII_BASE_DIR`, `UGII_ROOT_DIR`, Windows registry install locations, common Siemens folders on fixed drives, and finally global `NXBIN` search. `-NxRoot` may be either the install root or the `NXBIN` folder.
-- Every NX plugin tool call must first ensure NX is online. Use MCP `nx_prepare_session` for task work; it starts NX if needed, waits for the live bridge, routes the prompt, and prepares the target application.
-- When a request mentions 建模, 模型, 零件, 特征, 草图, 拉伸, 倒角, 圆角, 实体, 曲面, 装配, modeling, model, part, feature, sketch, extrude, chamfer, fillet, or assembly, treat it as a Modeling request and generate NXOpen journals with `NXOpen.Features` and `session.ApplicationSwitchImmediate("UG_APP_MODELING")`.
-- When a request mentions 仿真, 有限元, CAE, FEA, 网格, 载荷, 约束, 求解, 应力, 应变, 位移, 模态, 热分析, simulation, mesh, solver, load, stress, or modal, treat it as a Simulation request and generate NXOpen journals with `NXOpen.CAE`; verify CAE module availability before creating meshes, loads, constraints, solves, or post-processing objects.
-- If the route is unclear, call the MCP `nx_route_intent` tool with the user prompt before writing a journal.
-- Before visible-window work, ping the live bridge first. The MCP `nx_live_*` tools and `scripts\nx_live_cli.ps1` automatically start NX when no `ugraf`/`nx` process is running.
-- If an NX process is already running but the live bridge is not reachable, ask the user to restart NX or run `NX2512 Control > Start Codex Live Bridge`; use `scripts\start_live_bridge_via_ui.ps1` only when UI automation is acceptable.
-- Use `scripts\nx_bridge.ps1` for external file/background `run_journal.exe` sessions. Do not expect those sessions to change the already open NX window.
+`run_journal` **does not attach to an already-open NX window**. A batch command
+can write a `.prt` file and leave the visible session completely untouched. If
+the user says "in the window I have open", that is not a batch task.
 
-## Startup Variables
+## 1. Establish the environment before anything else
 
-The plugin derives these variables from `.mcp.json`, `scripts\nx_env.ps1`, or `scripts\install_nx_loader.ps1`:
+Use `nx_status` when the installation, workspace, or required live connection
+needs discovery or troubleshooting. It reports the release, workspace, running
+NX processes and live bridge status. For batch CAM, reuse a known installation
+and workspace and proceed to the CAM workflow below.
 
-- `NX2512_ROOT`, `DC2512_ROOT`, `UGII_BASE_DIR`: resolved install root.
-- `DC2512_BIN`, `UGII_ROOT_DIR`: resolved `NXBIN` folder.
-- `UGII_CUSTOM_DIRECTORY_FILE`: generated under `%LOCALAPPDATA%\Codex\NX2512\custom_dirs.dat` and points to `<plugin-root>\nx_runtime`.
-- `NX2512_PLUGIN_ROOT`: installed plugin root.
-- `NX2512_PROJECT_ROOT`, `DC2512_PROJECT_ROOT`: project/output directory, defaulting to `%USERPROFILE%\Documents\Codex\NX2512`.
-- `NX2512_LIVE_PORT=25121`
-- `NX2512_AUTO_LAUNCH=true`
-- `NX2512_AUTO_LAUNCH_TIMEOUT=120`
-- `NX2512_REQUIRE_ONLINE=true`
-- `NX2512_DELETE_GENERATED_SCRIPTS=true`
-- `NX2512_GENERATED_SCRIPT_ROOT=<plugin-root>\scripts\generated`
-- `CODEX_PYTHON`: optional Python override; otherwise the plugin tries Codex bundled Python, `python.exe`, then `py.exe -3`.
+Do not assume a release. This skill discovers *any* NX or Designcenter
+installation rather than expecting a particular one, because the installed
+release differs per machine. If the user names one, pass `nx_root` on the call
+or set `NX_SKILL_NX_ROOT`.
 
-## Commands
+## 2. Answer API questions from the installation, not from memory
 
-Install or refresh the NX startup loader:
+This is the single most important habit in this skill.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\install_nx_loader.ps1
-```
+`@
+nx_docs_search   query="ExtrudeBuilder"            # find members
+nx_docs_member   name="NXOpen.Session.GetSession"  # one member, full text
+nx_docs_type     type_name="NXOpen.Features.ExtrudeBuilder"
+nx_docs_samples  query="Python"                    # vendor sample applications
+`@
 
-Build the live .NET bridge:
+These read the reference that **ships inside the installed NX release**:
+`NXBIN/managed/*.xml` (tens of megabytes of per-member documentation) and the
+`UGOPEN/pythonStubs` type stubs. This beats the public web documentation three
+ways: it is exact for the release actually installed, it works offline, and each
+member reports the release that introduced it (`Created in NX2206.0.0`), so you
+can tell whether an API exists here.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\build_dotnet_bridge.ps1 -Force
-```
+It also catches deprecations that matter. `BlockDialog.Show` is deprecated as of
+NX 2206 in favour of `Launch` — a detail you only get by reading the installed
+documentation, and one that changes the code you write.
 
-Check external NX status:
+The historical public reference host
+`docs.plm.automation.siemens.com/data_services/resources/nx/<release>/...` still
+appears in search results but every path now redirects to an authenticated
+customer centre. See [official-docs.md](../../nx-skill/docs/official-docs.md) for what is
+genuinely reachable, and [similar-projects.md](../../nx-skill/docs/similar-projects.md) for other
+open-source NX projects worth borrowing from.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\nx_bridge.ps1 -Action status
-```
+**Never guess an NXOpen class, method or argument name.** Look it up. A wrong name
+fails late inside NX with an unhelpful error.
 
-Ping the visible NX window live bridge:
+## 3. Plan before modelling
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\nx_live_cli.ps1 -Command ping -NoBuild
-```
+For modelling, call `nx_prepare_session` once with the user's original wording.
+It resolves the workspace, routes the request, and returns the plan schema.
 
-The same command starts NX first when no visible NX process exists. Pass `-NoAutoLaunch` only when checking bridge availability without starting NX.
+`nx_route_intent` selects modelling (`NXOpen.Features`, application
+`UG_APP_MODELING`), CAE (`NXOpen.CAE`) or machining (`NXOpen.CAM`). The returned
+`matchedKeywords` identify the terms that triggered the selected route.
 
-Run a prepared journal in an external `run_journal` session:
+For an image, blueprint or three-view request, `nx_visual_spec` returns the
+orthographic rules: first-angle vs third-angle, which view drives the silhouette,
+what counts as design evidence (centrelines, hidden lines, section hatching), and
+when a missing dimension should become an editable expression instead of an
+invented number.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\nx_bridge.ps1 -Action run-journal -JournalPath <journal.py>
-```
+`nx_modeling_plan` returns the required shape of an ordered plan. Split work into
+stages: reference geometry, base body, primary cuts and additions, patterns,
+finishing, validation.
 
-Create a part in a background session:
+### CNC turning and milling
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\nx_bridge.ps1 -Action create-part -PartPath <file.prt>
-```
+Use `nx_cam_inventory` for installed templates, machine libraries and post names.
+Use `nx_cam_inspect` on a workspace `.prt` to read groups, operations in Program
+Order, units, load failures, tool templates and `availablePosts`. Set `faces` to
+true when you need local face IDs. Reuse these results while the part is unchanged.
 
-Create or edit geometry in the visible NX window:
+Send a known recipe directly to `nx_cam_program`. Supply a new output name.
+For a plain part with distinct target and blank solids, provide `setup` with the
+body names or IDs, MCS origin and orthogonal X/Z directions, program, method,
+geometry and tools. A turning setup uses the Z spindle and NX insert templates.
+Milling supports end and ball mills. Specify the actual tool `number` separately
+from its name when known. For a prepared setup omit `setup`, reference
+existing operations by exact name or create operations from active templates.
+Check load errors, machining units and tool/holder suitability first.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File <plugin-root>\scripts\nx_live_cli.ps1 -Command create-block -ParamsJson '{"length":80,"width":50,"height":25,"save":true}' -NoBuild
-```
+| Operation mode | Programming input |
+| --- | --- |
+| `turning` | Turning or centerline operations. Check insert hand, spindle, region, RPM and feed unit. |
+| `3-axis` | Fixed tool direction, planar, contour or hole-making geometry. |
+| `3+1`, `3+2` | Oriented MCS or `parameters.fixedToolAxis` per index. |
+| `4-axis-simultaneous` | Rotary geometry and physical rotation axis. |
+| `5-axis-simultaneous` | Variable-axis strategy with its drive geometry and axis control. |
 
-Classify a prompt before choosing modules:
+Use `units` (`mm` or `in`) with setup or parameter overrides. Choose one of
+`feedPerMinute` and `feedPerRevolution`. Set `spindleRpm` only for fixed RPM.
+Keep the source settings when the task provides no replacement. Use the
+operation-specific cutting lengths, event counts and parameter readback.
 
-```text
-MCP tool: nx_route_intent
-Arguments: {"prompt":"用户的 NX 请求"}
-```
+Honor the requested machining mode. In indexed four-axis (3+1) machining, retract
+to clearance before indexing and hold the rotary angle during cutting. When
+simultaneous machining is allowed, evaluate rotary cutting for continuous
+wraparound surfaces and fixed-angle operations for planes, slots and holes.
+Check that the selected tool directions are reachable with the actual rotary axes.
 
-Prepare NX before generating or running scripts:
+Rough each machining region first and leave the planned finish allowance.
+Use rest roughing or semi-finishing where needed, then finish to the target
+geometry. List these operations in cutting order in the recipe.
 
-```text
-MCP tool: nx_prepare_session
-Arguments: {"prompt":"用户的 NX 请求"}
-```
+For a new clamping, set the prior setup's final 3D in-process workpiece (IPW)
+as the next setup's blank and align it using the same part datum in the new
+pose. For routine generation, use the `nx_cam_program` result for the saved path,
+operation status and cutting lengths. When delivery requires a saved-part check,
+combine Program Order, fixed rotary angles and any final stock comparison in
+one NX session. For gouge and remaining-stock acceptance, compare the final IPW
+with the target surfaces against the machining tolerance and report the scope
+and resolution. Use the matching posted NC and machine model when validating
+machine motion and collisions.
 
-## Intent Routing
+For four-axis simultaneous milling, compare `inferredRotaryDirection` with
+the setup axis. When editing feeds, check that the saved direction remains
+consistent. Do not infer a physical axis count from the number of stored vectors.
 
-- Modeling route: use `NXOpen`, `NXOpen.Features`, and optional `NXOpen.Assemblies` or `NXOpen.GeometricUtilities`. Switch to `UG_APP_MODELING`. Prefer `nx_live_create_modeling_part`, `nx_live_create_block`, or `nx_live_run_python`.
-- Simulation route: use `NXOpen`, `NXOpen.CAE`, and optional `NXOpen.SIM` or `NXOpen.Fields`. Do not use the Modeling route for finite-element setup. Prefer `nx_live_module_list` first, then `nx_live_run_python`.
-- If a prompt contains both modeling and simulation terms, satisfy prerequisites in order: create or open the model first, then run the simulation/CAE workflow.
+Use `nx_cam_verify` to reopen selected saved operations and optionally request
+`gougeCheck`. Report `allPathsReady` and any gouge findings separately.
+A five-component path label alone cannot establish simultaneous motion. Inspect
+`cuttingMotion` for axis changes between adjacent translating cuts. Motion at
+the controller still depends on kinematics, the post and machine simulation.
 
-## History-Preserving Modeling Mode
+For requested NC export, use `nx_cam_post` with the chosen `postprocessor` from
+`availablePosts`, explicit output `units` and operation names in Program Order.
+Keep NC for review. These commands never start a machine.
 
-When the user expects NX to show human-like modeling steps in the left Part Navigator, use history-preserving parameterized modeling by default.
+See the [CNC guide](../../nx-skill/docs/cam-multi-axis.md) and the [recipes](../../nx-skill/examples/cam/)
+for setup, inspection, parameter limits, indexing, IPW and verification examples.
 
-- Before writing a modeling journal, call `nx_modeling_plan_template` or use `scripts\templates\history_feature_model.py` as the pattern.
-- Generate a short ordered modeling plan with IDs like `01`, `02`, `03`; each step must map to a named NX object or feature.
-- Use visible undo marks: `session.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "01 Base sketch")`.
-- Use editable dimensions through NX expressions for important sizes instead of only numeric literals.
-- Prefer sketches, datum planes/axes, FeatureBuilder commits, hole/chamfer/fillet/shell/pattern features, and boolean features over final dumb bodies.
-- Name every committed feature and important construction object with `SetName`, using ordered names such as `01_Base_Profile_Sketch`, `02_Base_Extrude`, `03_Mounting_Holes`, `04_Edge_Fillets`.
-- For complex parts, run stages separately with `nx_live_run_python`: reference geometry, base body, main cuts/additions, patterns, finishing features, validation.
-- Avoid faceted-only output, unlabelled default feature names, or one huge journal that produces an opaque body unless the user explicitly asks for a non-editable import.
+## 4. Choose review mode when a person must be in the loop
 
-## Staged Generation
+**If the user needs to watch it, do not run it yourself.** Reach for
+`nx_review_submit` instead of the live tools when any of these is true:
 
-- Large modeling jobs should be split into stages: base body, main features, detail features, finishing/check.
-- Before each stage, call `nx_prepare_session` with the current user prompt or refined stage prompt.
-- Generate stage scripts under `<plugin-root>\scripts\generated` or `.work\generated`.
-- Run stage scripts with `nx_live_run_python` and pass `stage_name`; leave `delete_after_run` unset so successful temporary scripts are deleted automatically.
-- After each stage, inspect the returned Work/Display Part and Listing Window result. Continue with the next stage only after the current state matches the intended geometry well enough.
-- If a stage fails, keep the failed script for diagnosis by rerunning with `delete_after_run=false` or by using a script path outside the generated-script roots.
+- it is a **CAE solve, meshing or post-processing** — the process is the
+  deliverable, and it must be visible;
+- it is expensive (minutes), destructive, or overwrites/saves a real file;
+- the user said they want to inspect, approve, or check the result;
+- you are unsure enough that a human seeing it would change the outcome.
 
-## Journal Pattern
+`nx_review_submit` writes a plan the user runs from the NX menu (**NX Skill →
+Review Plan**). They press *Run Next Step* per step, *Run All Automatic* for the
+safe ones, and *Undo Last Step* to revert exactly one step.
 
-Generated journals should use this shape:
+`@json
+{
+  "prompt": "build a flange plate from the three-view drawing",
+  "steps": [
+    {"id": "01", "name": "01_Base_Sketch", "operation": "journal", "gate": "auto",
+     "params": {"path": "01_base_sketch.py"}},
+    {"id": "02", "name": "02_Base_Extrude", "operation": "create_block", "gate": "auto",
+     "params": {"length": 120, "width": 80, "height": 12}},
+    {"id": "03", "name": "03_Mounting_Holes", "operation": "journal", "gate": "manual",
+     "params": {"path": "03_holes.py"}, "note": "destructive: cuts material"}
+  ]
+}
+`@
 
-```python
-import NXOpen
+Rules that matter:
 
+- **`gate` is the contract.** `auto` may run back to back; `manual` makes the
+  auto-runner *stop*. Omitted gates default to `manual` — the safe default.
+  Mark solves, saves, exports, booleans and deletes `manual` **always**.
+- Step names follow `NN_Short_Action_Object`; the number is what makes the Part
+  Navigator read as an ordered history.
+- Journal steps must point at a **relative** path inside `review/scripts/`, and
+  the file **must exist at submit time** — pass its source in the same `scripts`
+  argument. A missing script is rejected then, not when the user clicks the step.
+- Every step gets its own visible undo mark, so a rejected step is reverted
+  exactly rather than re-run.
+- Each executed step exports a PNG of the work view to `review/screenshots/`,
+  which is also your chance to verify the result visually.
 
-def main():
-    session = NXOpen.Session.GetSession()
-    work_part = session.Parts.Work
-    session.ListingWindow.Open()
-    session.ListingWindow.WriteLine("NX automation started.")
+After submitting, **do not assume the user ran anything**. Call
+`nx_review_status` and read it: it reports the next step, whether that step is
+waiting on a human gate (`awaitingHuman`), what is runnable automatically right
+now, and whether the plan is finished. You may also see `undone` — the user
+rolled a step back, which means they disagreed with it. Treat that as a signal to
+change the approach, not to re-submit the same step.
 
+Full details: [review-mode.md](../../nx-skill/docs/review-mode.md).
 
-if __name__ == "__main__":
-    main()
-```
+## 5. Build so the Part Navigator reads like a human made it
 
-Import specific NXOpen modules only when needed, such as:
+Name every committed object with the convention `NN_Short_Action_Object`:
 
-- `NXOpen.Assemblies` for assembly operations.
-- `NXOpen.Features` for modeling features.
-- `NXOpen.CAE` for simulation and preprocessing.
-- `NXOpen.CAM` for manufacturing operations.
-- `NXOpen.Drawings` and `NXOpen.Annotations` for drafting.
-- `NXOpen.UF` for lower-level UFSession access.
+`@text
+01_Base_Profile_Sketch
+02_Base_Extrude
+03_Main_Bore
+04_Mounting_Holes
+05_Hole_Pattern
+06_Chamfers
+07_Edge_Fillets
+`@
 
-## Safety Rules
+Rules that matter:
 
-- Never overwrite an existing `.prt`, export, CAM output, or drawing without explicit confirmation.
-- Save only when the user asks to save or the command name implies file creation.
-- Avoid running journals while NX has an open modal dialog.
-- Use the live bridge for user-visible work and `run_journal.exe` for background/file processing.
-- Keep journal output in the NX Listing Window and summarize important messages back to the user.
+- Drive dimensions with **NXOpen expressions**, so a correction is cheap.
+- Prefer **sketches + feature builders** over constructing a final body directly.
+- Wrap each human-sized operation in `session.SetUndoMark(...)`.
+- Use `SetName(...)` on every sketch, datum and feature.
+- Do not delete construction geometry unless the user asked for a clean tree.
+
+## 6. Prefer explicit steps over free-form code
+
+`nx_live_run_steps` takes ordered, named operations and reports each step's
+outcome. It rejects `code`, `python`, `source` and `script_path` inside a
+step **by design** — an explicit step is reviewable and individually reportable,
+while a code blob is neither. The same principle runs through review mode.
+
+Use `nx_live_run_python_inline` only for a genuine one-off, and say so.
+
+## 7. Verify, and do not overclaim
+
+A tool returning successfully is **not** proof of the intended model.
+
+- After important geometry changes, query the model again (`nx_live_status`).
+- Compare the result against the request: dimensions, feature count, body count.
+- For a three-view job, re-check the silhouette against each view — or read the
+  screenshots review mode already produced.
+- Report the part path, what you actually verified, and what remains uncertain.
+
+## 8. Failure handling
+
+Tools return an `execution_state`. Treat it as load-bearing:
+
+- `not_started` — the operation did not reach NX. Safe to correct and retry.
+- `succeeded` — done.
+- `failed` — it ran and failed. Read the error before retrying.
+- `unknown` — **the outcome is genuinely unknown** (timeout, disconnect). Do not
+  replay the command. Reconnect, inspect the part, and reconcile what you see
+  with what was asked. A timeout does not mean "it did not happen".
+
+Other things worth knowing:
+
+- If NX is open but the live bridge is silent, the listener can be started from
+  the NX menu: **NX Skill → Start Live Bridge**. A modal dialog in NX will block
+  it — which is a reason to prefer review mode when a person is available.
+- If the live bridge cannot be built or started, batch journals still work, and
+  so does review mode. Say which mode you fell back to instead of implying the
+  live path succeeded.
+- Never loop on a failing command. Two identical failures mean the approach is
+  wrong, not that the third attempt will work.
+
+## 9. Boundaries
+
+- Every file path is **relative to the workspace**; absolute paths and `..`
+  escapes are rejected. Parts land in the workspace, never next to the user's
+  documents by accident.
+- Confirm before overwriting an existing part, deleting features, or exporting
+  into a production directory.
+- The package works on a machine with no NX at all for planning, documentation
+  and review preparation; do not treat a missing installation as a bug to work
+  around.
+
+## Reference
+
+- [docs/review-mode.md](../../nx-skill/docs/review-mode.md) — human-paced execution in detail
+- [docs/official-docs.md](../../nx-skill/docs/official-docs.md) — Siemens documentation: what is
+  reachable, what is a dead end, and how to search it
+- [docs/similar-projects.md](../../nx-skill/docs/similar-projects.md) — comparable open-source
+  NX projects and what to borrow
+- [docs/architecture.md](../../nx-skill/docs/architecture.md) — how discovery, batch, live and
+  review execution fit together
+- [docs/troubleshooting.md](../../nx-skill/docs/troubleshooting.md) — symptom-driven fixes
+- `nx-skill doctor` — one command that reports the whole environment

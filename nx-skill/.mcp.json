@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "nx": {
+      "command": "python",
+      "cwd": ".",
+      "args": ["-m", "nx_skill.mcp"],
+      "env": {
+        "PYTHONPATH": "src",
+        "PYTHONUTF8": "1",
+        "NX_SKILL_AUTO_LAUNCH": "true",
+        "NX_SKILL_AUTO_LAUNCH_TIMEOUT": "240"
+      }
+    }
+  }
+}

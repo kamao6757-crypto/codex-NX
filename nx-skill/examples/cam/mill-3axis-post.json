@@ -1,0 +1,7 @@
+{
+  "part": "mill_cam.prt",
+  "output": "mill_review.nc",
+  "operations": ["NEW_CAVITY"],
+  "postprocessor": "MILL_3_AXIS",
+  "units": "mm"
+}
